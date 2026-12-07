@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+
+  --color-cream-50: #FFFDF9;
+  --color-cream-100: #FAF6F0;
+  --color-cream-200: #F4EDE2;
+  --color-cream-300: #EAE0D0;
+  --color-sand-400: #D8C7B0;
+  --color-gold-500: #B68D40;
+  --color-gold-600: #9A7430;
+  --color-brown-600: #6E5846;
+  --color-brown-700: #5C3A21;
+  --color-brown-800: #4A2E1B;
+  --color-brown-900: #2C1B10;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #FAF6F0;
+    color: #2C1B10;
+  }
+
+  h1, h2, h3, .font-editorial {
+    font-family: var(--font-serif);
+  }
+}
+
+/* Custom subtle warm scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F4EDE2;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #C9B59B;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #9A7430;
+}
+
+.shadow-warm {
+  box-shadow: 0 10px 30px -10px rgba(74, 46, 27, 0.08), 0 4px 10px -4px rgba(74, 46, 27, 0.04);
+}
+
+.shadow-warm-lg {
+  box-shadow: 0 20px 45px -15px rgba(44, 27, 16, 0.14), 0 8px 18px -6px rgba(74, 46, 27, 0.06);
+}

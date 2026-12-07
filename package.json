@@ -1,0 +1,14 @@
+{
+  "name": "unibuddy-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "UniBuddy - AI-Powered University FAQ & Voice Assistant Platform",
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "test:api": "node server/tests/api.test.js"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
