@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useAssistant } from '../context/AssistantContext';
 import { apiRequest } from '../services/api';
+import { getBuddyUiStrings } from '../utils/buddyI18n';
 import { BuddyAvatar, type BuddyState } from './BuddyAvatar';
 
 interface SpeechRecognitionEventLike {
@@ -63,6 +64,12 @@ function cleanSpeechText(markdown: string): string {
     .replace(/\[(.*?)\]\(.*?\)/g, '$1')
     .replace(/[•#`]/g, '')
     .replace(/\n+/g, '. ');
+}
+
+function formatDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -138,9 +145,6 @@ function FormattedMessage({ text }: { text: string }) {
   );
 }
 
-const BUDDY_GREETING =
-  "Hello! Welcome to Unibuddy. I'm Buddy, your personal university assistant. You can ask me anything about colleges, admissions, courses, fees and placements. How can I help you today?";
-
 export function AssistantPanel() {
   const {
     universities,
@@ -168,10 +172,14 @@ export function AssistantPanel() {
   const [interimTranscript, setInterimTranscript] = useState('');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [liveVoiceLoop, setLiveVoiceLoop] = useState(false);
+  const [isCallActive, setIsCallActive] = useState(false);
+  const [isCallConnecting, setIsCallConnecting] = useState(false);
+  const [isMicMuted, setIsMicMuted] = useState(false);
+  const [callDurationSec, setCallDurationSec] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [voiceError, setVoiceError] = useState('');
   const [showSetupInfo, setShowSetupInfo] = useState(false);
+  const [followUpLanguage, setFollowUpLanguage] = useState(languageCode);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -181,14 +189,44 @@ export function AssistantPanel() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const meterFrameRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const liveVoiceLoopRef = useRef(false);
+  const speechTimeoutRef = useRef<number | null>(null);
+  const vadTimerRef = useRef<number | null>(null);
+
+  const isCallActiveRef = useRef(false);
+  const isMicMutedRef = useRef(false);
+  const isMutedRef = useRef(false);
+  const languageCodeRef = useRef(languageCode);
+  const skipRecorderUploadRef = useRef(false);
 
   useEffect(() => {
-    liveVoiceLoopRef.current = liveVoiceLoop;
-  }, [liveVoiceLoop]);
+    isCallActiveRef.current = isCallActive;
+  }, [isCallActive]);
+
+  useEffect(() => {
+    isMicMutedRef.current = isMicMuted;
+  }, [isMicMuted]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  useEffect(() => {
+    languageCodeRef.current = languageCode;
+  }, [languageCode]);
+
+  // Call duration clock
+  useEffect(() => {
+    if (!isCallActive) {
+      setCallDurationSec(0);
+      return;
+    }
+    const interval = window.setInterval(() => {
+      setCallDurationSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isCallActive]);
 
   const sarvamReady = Boolean(aiStatus?.sarvamConfigured);
-  const speechRecognitionSupported = Boolean(getSpeechRecognitionConstructor());
   const mediaRecorderSupported =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
@@ -196,9 +234,14 @@ export function AssistantPanel() {
   const speechSynthesisSupported =
     typeof window !== 'undefined' && 'speechSynthesis' in window;
 
+  const uiStrings = getBuddyUiStrings(languageCode);
+  const welcomeGreeting = selectedUniversity
+    ? uiStrings.greetingUni(selectedUniversity)
+    : uiStrings.greetingGeneral;
+
   const buddyState: BuddyState = isListening
     ? 'listening'
-    : isTyping || isProcessingVoice
+    : isTyping || isProcessingVoice || isCallConnecting
     ? 'thinking'
     : isSpeaking
     ? 'speaking'
@@ -208,6 +251,10 @@ export function AssistantPanel() {
     if (meterFrameRef.current) {
       cancelAnimationFrame(meterFrameRef.current);
       meterFrameRef.current = null;
+    }
+    if (vadTimerRef.current) {
+      window.clearTimeout(vadTimerRef.current);
+      vadTimerRef.current = null;
     }
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
@@ -221,7 +268,13 @@ export function AssistantPanel() {
   }, []);
 
   const stopSpeaking = useCallback(() => {
+    if (speechTimeoutRef.current) {
+      window.clearTimeout(speechTimeoutRef.current);
+      speechTimeoutRef.current = null;
+    }
     if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       audioRef.current = null;
@@ -232,17 +285,36 @@ export function AssistantPanel() {
     setIsSpeaking(false);
   }, [speechSynthesisSupported]);
 
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      recognitionRef.current = null;
-    }
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-    }
-    cleanupMicStream();
-    setIsListening(false);
-  }, [cleanupMicStream]);
+  const stopListening = useCallback(
+    (discardAudio = false) => {
+      if (vadTimerRef.current) {
+        window.clearTimeout(vadTimerRef.current);
+        vadTimerRef.current = null;
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.onerror = null;
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        skipRecorderUploadRef.current = discardAudio;
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanupMicStream();
+      setIsListening(false);
+      setInterimTranscript('');
+    },
+    [cleanupMicStream]
+  );
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -250,7 +322,8 @@ export function AssistantPanel() {
 
   useEffect(() => {
     return () => {
-      stopListening();
+      isCallActiveRef.current = false;
+      stopListening(true);
       stopSpeaking();
     };
   }, [stopListening, stopSpeaking]);
@@ -258,12 +331,34 @@ export function AssistantPanel() {
   const startLiveTurnIfNeeded = useRef<() => void>(() => {});
 
   const speakText = useCallback(
-    async (rawText: string) => {
-      if (isMuted) return;
-      stopSpeaking();
+    async (rawText: string, onComplete?: () => void) => {
+      const activeLang = languageCodeRef.current;
+      if (isMutedRef.current) {
+        onComplete?.();
+        if (isCallActiveRef.current && !isMicMutedRef.current) {
+          startLiveTurnIfNeeded.current();
+        }
+        return;
+      }
 
+      stopSpeaking();
       const cleaned = cleanSpeechText(rawText);
-      if (!cleaned) return;
+      if (!cleaned) {
+        onComplete?.();
+        return;
+      }
+
+      const finishSpeech = () => {
+        if (speechTimeoutRef.current) {
+          window.clearTimeout(speechTimeoutRef.current);
+          speechTimeoutRef.current = null;
+        }
+        setIsSpeaking(false);
+        onComplete?.();
+        if (isCallActiveRef.current && !isMicMutedRef.current) {
+          startLiveTurnIfNeeded.current();
+        }
+      };
 
       // Primary: Sarvam Bulbul TTS via backend when SARVAM_API_KEY is configured
       if (sarvamReady) {
@@ -275,24 +370,26 @@ export function AssistantPanel() {
               method: 'POST',
               body: JSON.stringify({
                 text: cleaned,
-                languageCode,
+                languageCode: activeLang,
                 pace: 1.0,
               }),
             }
           );
 
+          if (!isCallActiveRef.current && !isPanelOpen) {
+            setIsSpeaking(false);
+            return;
+          }
+
           const audio = new Audio(`data:${ttsRes.mimeType};base64,${ttsRes.audioBase64}`);
           audioRef.current = audio;
           audio.onended = () => {
-            setIsSpeaking(false);
             audioRef.current = null;
-            if (liveVoiceLoopRef.current) {
-              startLiveTurnIfNeeded.current();
-            }
+            finishSpeech();
           };
           audio.onerror = () => {
-            setIsSpeaking(false);
             audioRef.current = null;
+            finishSpeech();
           };
           await audio.play();
           return;
@@ -300,38 +397,48 @@ export function AssistantPanel() {
           setIsSpeaking(false);
           setVoiceError(
             err instanceof Error
-              ? `Sarvam TTS failed (${err.message}); falling back to browser speech.`
-              : 'Sarvam TTS unavailable; falling back to browser speech.'
+              ? `Sarvam TTS notice (${err.message}); using browser speech fallback.`
+              : 'Sarvam TTS unavailable; using browser speech fallback.'
           );
         }
       }
 
-      // Fallback: Genuine Browser Web Speech Synthesis
+      // Fallback: Genuine Browser Web Speech Synthesis in selected language
       if (speechSynthesisSupported) {
         const utterance = new SpeechSynthesisUtterance(cleaned);
-        utterance.lang = languageCode || 'en-IN';
-        utterance.rate = 1.02;
-        utterance.pitch = 1.02;
+        utterance.lang = activeLang || 'en-IN';
+        utterance.rate = 1.0;
+        utterance.pitch = 1.0;
 
         const voices = window.speechSynthesis.getVoices();
-        const langPrefix = (languageCode || 'en-IN').split('-')[0].toLowerCase();
+        const langPrefix = (activeLang || 'en-IN').split('-')[0].toLowerCase();
         const matchingVoice =
-          voices.find((v) => v.lang.toLowerCase() === (languageCode || 'en-IN').toLowerCase()) ||
+          voices.find((v) => v.lang.toLowerCase() === (activeLang || 'en-IN').toLowerCase()) ||
           voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
         if (matchingVoice) utterance.voice = matchingVoice;
 
-        utterance.onstart = () => setIsSpeaking(true);
-        utterance.onend = () => {
-          setIsSpeaking(false);
-          if (liveVoiceLoopRef.current) {
-            startLiveTurnIfNeeded.current();
-          }
+        let settled = false;
+        const settleOnce = () => {
+          if (settled) return;
+          settled = true;
+          finishSpeech();
         };
-        utterance.onerror = () => setIsSpeaking(false);
+
+        utterance.onstart = () => setIsSpeaking(true);
+        utterance.onend = settleOnce;
+        utterance.onerror = settleOnce;
+
+        // Safety watchdog in case browser speechSynthesis stalls on long responses
+        const estimatedMs = Math.min(45000, Math.max(8000, cleaned.length * 90));
+        speechTimeoutRef.current = window.setTimeout(settleOnce, estimatedMs);
+
+        setIsSpeaking(true);
         window.speechSynthesis.speak(utterance);
+      } else {
+        finishSpeech();
       }
     },
-    [isMuted, languageCode, sarvamReady, speechSynthesisSupported, stopSpeaking]
+    [isPanelOpen, sarvamReady, speechSynthesisSupported, stopSpeaking]
   );
 
   const handleVoiceTranscript = useCallback(
@@ -339,24 +446,40 @@ export function AssistantPanel() {
       const cleaned = spokenText
         .trim()
         .replace(/^hey (unibuddy|buddy)[,\s]*/i, '');
-      if (!cleaned) return;
-      const reply = await sendMessage(cleaned, { autoDetectUniversity: true });
-      if (reply && !isMuted) {
+      if (!cleaned) {
+        if (isCallActiveRef.current && !isMicMutedRef.current) {
+          startLiveTurnIfNeeded.current();
+        }
+        return;
+      }
+
+      const reply = await sendMessage(cleaned, {
+        autoDetectUniversity: true,
+        overrideLanguage: languageCodeRef.current,
+      });
+
+      if (reply) {
+        setFollowUpLanguage(languageCodeRef.current);
         await speakText(reply.content);
+      } else if (isCallActiveRef.current && !isMicMutedRef.current) {
+        setVoiceError('Network issue reaching Buddy AI. Listening again...');
+        startLiveTurnIfNeeded.current();
       }
     },
-    [isMuted, sendMessage, speakText]
+    [sendMessage, speakText]
   );
 
   const startVoiceCapture = useCallback(async () => {
+    if (isMicMutedRef.current && isCallActiveRef.current) return;
     setVoiceError('');
 
-    // Interrupt Buddy immediately if speaking (barge-in)
     if (isSpeaking) {
       stopSpeaking();
     }
 
-    // Path A: Real Sarvam AI Speech-to-Text via MediaRecorder -> /api/voice/stt
+    const activeLang = languageCodeRef.current;
+
+    // Path A: Real Sarvam AI Speech-to-Text with automatic Voice Activity Detection (VAD)
     if (sarvamReady) {
       if (!mediaRecorderSupported) {
         setVoiceError('Microphone recording is not supported in this browser.');
@@ -365,26 +488,10 @@ export function AssistantPanel() {
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaStreamRef.current = stream;
-
-        // Real audio level meter
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          audioCtxRef.current = ctx;
-          const source = ctx.createMediaStreamSource(stream);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 64;
-          source.connect(analyser);
-          const dataArr = new Uint8Array(analyser.frequencyBinCount);
-          const tick = () => {
-            analyser.getByteFrequencyData(dataArr);
-            const avg = dataArr.reduce((a, b) => a + b, 0) / dataArr.length;
-            setMicLevel(Math.min(100, Math.round((avg / 128) * 100)));
-            meterFrameRef.current = requestAnimationFrame(tick);
-          };
-          tick();
+        if (isCallActiveRef.current === false && !mediaStreamRef.current) {
+          // Single-turn mic press or active call
         }
+        mediaStreamRef.current = stream;
 
         const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
@@ -394,6 +501,7 @@ export function AssistantPanel() {
 
         const recorder = new MediaRecorder(stream, { mimeType });
         audioChunksRef.current = [];
+        skipRecorderUploadRef.current = false;
 
         recorder.ondataavailable = (ev) => {
           if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
@@ -402,9 +510,20 @@ export function AssistantPanel() {
         recorder.onstop = async () => {
           cleanupMicStream();
           setIsListening(false);
+
+          if (skipRecorderUploadRef.current) {
+            audioChunksRef.current = [];
+            return;
+          }
+
           const blob = new Blob(audioChunksRef.current, { type: mimeType });
           audioChunksRef.current = [];
-          if (blob.size < 400) return;
+          if (blob.size < 450) {
+            if (isCallActiveRef.current && !isMicMutedRef.current) {
+              startLiveTurnIfNeeded.current();
+            }
+            return;
+          }
 
           setIsProcessingVoice(true);
           try {
@@ -414,49 +533,154 @@ export function AssistantPanel() {
               body: JSON.stringify({
                 audioBase64,
                 mimeType,
-                languageCode,
+                languageCode: activeLang,
               }),
             });
+            setIsProcessingVoice(false);
             if (sttRes.transcript) {
               await handleVoiceTranscript(sttRes.transcript);
+            } else if (isCallActiveRef.current && !isMicMutedRef.current) {
+              startLiveTurnIfNeeded.current();
             } else {
               setVoiceError('Could not detect speech in your recording. Please try again.');
             }
           } catch (err) {
-            setVoiceError(
-              err instanceof Error ? err.message : 'Sarvam transcription failed.'
-            );
-          } finally {
             setIsProcessingVoice(false);
+            setVoiceError(
+              err instanceof Error ? err.message : 'Network error during speech transcription.'
+            );
+            if (isCallActiveRef.current && !isMicMutedRef.current) {
+              window.setTimeout(() => startLiveTurnIfNeeded.current(), 1200);
+            }
           }
         };
 
+        // Audio level meter + automatic silence detection (VAD) in live call mode
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          audioCtxRef.current = ctx;
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+          const dataArr = new Uint8Array(analyser.frequencyBinCount);
+
+          let heardSpeech = false;
+          let lastSpeechAt = Date.now();
+          const startedAt = Date.now();
+
+          const tick = () => {
+            if (!mediaStreamRef.current) return;
+            analyser.getByteTimeDomainData(dataArr);
+            let sumSquares = 0;
+            for (let i = 0; i < dataArr.length; i++) {
+              const norm = (dataArr[i] - 128) / 128;
+              sumSquares += norm * norm;
+            }
+            const rms = Math.sqrt(sumSquares / dataArr.length);
+            setMicLevel(Math.min(100, Math.round(rms * 420)));
+
+            const now = Date.now();
+            if (rms > 0.025) {
+              heardSpeech = true;
+              lastSpeechAt = now;
+            }
+
+            // In automatic live call mode, auto-submit 1.4s after user stops speaking
+            if (isCallActiveRef.current && recorder.state === 'recording') {
+              if (heardSpeech && now - lastSpeechAt > 1400) {
+                recorder.stop();
+                return;
+              }
+              if (!heardSpeech && now - startedAt > 9000) {
+                skipRecorderUploadRef.current = true;
+                recorder.stop();
+                if (isCallActiveRef.current && !isMicMutedRef.current) {
+                  window.setTimeout(() => startLiveTurnIfNeeded.current(), 250);
+                }
+                return;
+              }
+              if (now - startedAt > 16000) {
+                recorder.stop();
+                return;
+              }
+            }
+
+            meterFrameRef.current = requestAnimationFrame(tick);
+          };
+          tick();
+        }
+
         mediaRecorderRef.current = recorder;
         setIsListening(true);
-        recorder.start();
-      } catch {
+        recorder.start(250);
+      } catch (err) {
         cleanupMicStream();
         setIsListening(false);
-        setVoiceError('Microphone access was denied or unavailable.');
+        const msg =
+          err instanceof Error && /denied|permission|notallowed/i.test(err.name + err.message)
+            ? 'Microphone permission was denied. Please allow microphone access in your browser.'
+            : 'Microphone access is unavailable. Please connect a microphone and try again.';
+        setVoiceError(msg);
+        if (isCallActiveRef.current) {
+          setIsCallActive(false);
+        }
       }
       return;
     }
 
-    // Path B: Browser Web Speech API when SARVAM_API_KEY is not configured
+    // Path B: Browser Web Speech API + live microphone audio level meter
     const RecognitionCtor = getSpeechRecognitionConstructor();
     if (!RecognitionCtor) {
       setVoiceError(
         'Voice input requires Sarvam AI (SARVAM_API_KEY in server/.env) or Chrome/Edge Web Speech API.'
       );
+      if (isCallActiveRef.current) setIsCallActive(false);
       return;
     }
 
+    // Request mic permission & drive live audio level bars
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          audioCtxRef.current = ctx;
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          const dataArr = new Uint8Array(analyser.frequencyBinCount);
+          const tick = () => {
+            if (!mediaStreamRef.current) return;
+            analyser.getByteFrequencyData(dataArr);
+            const avg = dataArr.reduce((a, b) => a + b, 0) / dataArr.length;
+            setMicLevel(Math.min(100, Math.round((avg / 128) * 100)));
+            meterFrameRef.current = requestAnimationFrame(tick);
+          };
+          tick();
+        }
+      } catch {
+        setVoiceError('Microphone permission denied. Please allow microphone access in your browser.');
+        setIsCallActive(false);
+        return;
+      }
+    }
+
     const recognition = new RecognitionCtor();
-    recognition.lang = languageCode || 'en-IN';
+    recognition.lang = activeLang || 'en-IN';
     recognition.interimResults = true;
     recognition.continuous = false;
 
     let finalSpoken = '';
+    let hadFatalError = false;
 
     recognition.onresult = (event) => {
       let interim = '';
@@ -472,30 +696,51 @@ export function AssistantPanel() {
     };
 
     recognition.onerror = (event) => {
-      setIsListening(false);
-      setInterimTranscript('');
-      if (event.error !== 'no-speech' && event.error !== 'aborted') {
-        setVoiceError(`Microphone error: ${event.error}. Please check browser permissions.`);
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        hadFatalError = true;
+        setVoiceError('Microphone permission was denied. Please enable mic access and retry.');
+        setIsCallActive(false);
+      } else if (event.error === 'network') {
+        hadFatalError = true;
+        setVoiceError('Speech recognition network error. Retrying connection...');
+      } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+        setVoiceError(`Microphone error: ${event.error}.`);
       }
     };
 
     recognition.onend = async () => {
+      cleanupMicStream();
       setIsListening(false);
       const spoken = finalSpoken.trim();
       setInterimTranscript('');
+
+      if (hadFatalError) {
+        if (isCallActiveRef.current && !isMicMutedRef.current) {
+          window.setTimeout(() => startLiveTurnIfNeeded.current(), 1500);
+        }
+        return;
+      }
+
       if (spoken) {
         await handleVoiceTranscript(spoken);
+      } else if (isCallActiveRef.current && !isMicMutedRef.current) {
+        window.setTimeout(() => startLiveTurnIfNeeded.current(), 300);
       }
     };
 
     recognitionRef.current = recognition;
     setIsListening(true);
-    recognition.start();
+    try {
+      recognition.start();
+    } catch {
+      cleanupMicStream();
+      setIsListening(false);
+      setVoiceError('Could not start speech recognition. Please try again.');
+    }
   }, [
     cleanupMicStream,
     handleVoiceTranscript,
     isSpeaking,
-    languageCode,
     mediaRecorderSupported,
     sarvamReady,
     stopSpeaking,
@@ -503,17 +748,88 @@ export function AssistantPanel() {
 
   useEffect(() => {
     startLiveTurnIfNeeded.current = () => {
-      if (liveVoiceLoopRef.current && isPanelOpen && !isMuted) {
-        setTimeout(() => {
-          startVoiceCapture();
-        }, 350);
+      if (isCallActiveRef.current && !isMicMutedRef.current && isPanelOpen) {
+        window.setTimeout(() => {
+          if (isCallActiveRef.current && !isMicMutedRef.current) {
+            startVoiceCapture();
+          }
+        }, 300);
       }
     };
-  }, [isMuted, isPanelOpen, startVoiceCapture]);
+  }, [isPanelOpen, startVoiceCapture]);
+
+  const startLiveVoiceCall = async () => {
+    setVoiceError('');
+    setIsCallConnecting(true);
+
+    // 1. Request microphone permission immediately
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setIsCallConnecting(false);
+      setVoiceError('Microphone access is not supported in this browser.');
+      return;
+    }
+
+    try {
+      const testStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      testStream.getTracks().forEach((t) => t.stop());
+    } catch {
+      setIsCallConnecting(false);
+      setVoiceError(
+        'Microphone permission denied. Please grant mic access in your browser address bar and try again.'
+      );
+      return;
+    }
+
+    setIsCallConnecting(false);
+    setIsMicMuted(false);
+    isMicMutedRef.current = false;
+    setIsCallActive(true);
+    isCallActiveRef.current = true;
+
+    // 2. Greet the student in the selected language, then automatically begin listening
+    const callGreeting = getBuddyUiStrings(languageCodeRef.current).voiceCallGreeting(
+      selectedUniversity
+    );
+    await speakText(callGreeting);
+  };
+
+  const endLiveVoiceCall = useCallback(() => {
+    isCallActiveRef.current = false;
+    setIsCallActive(false);
+    setIsCallConnecting(false);
+    setIsMicMuted(false);
+    isMicMutedRef.current = false;
+    stopListening(true);
+    stopSpeaking();
+    setVoiceError('');
+  }, [stopListening, stopSpeaking]);
+
+  const toggleMicMute = () => {
+    const nextMuted = !isMicMuted;
+    setIsMicMuted(nextMuted);
+    isMicMutedRef.current = nextMuted;
+    if (nextMuted) {
+      stopListening(true);
+    } else if (isCallActive && !isSpeaking && !isTyping && !isProcessingVoice) {
+      startVoiceCapture();
+    }
+  };
+
+  const handleLanguageChange = (newLang: string) => {
+    setLanguageCode(newLang);
+    languageCodeRef.current = newLang;
+    if (isSpeaking) stopSpeaking();
+    if (isListening) {
+      stopListening(true);
+      if (isCallActive && !isMicMuted) {
+        window.setTimeout(() => startVoiceCapture(), 200);
+      }
+    }
+  };
 
   const handleMicButton = () => {
     if (isListening) {
-      stopListening();
+      stopListening(false);
     } else {
       startVoiceCapture();
     }
@@ -525,55 +841,47 @@ export function AssistantPanel() {
     if (isSpeaking) stopSpeaking();
     const text = input;
     setInput('');
+    setFollowUpLanguage(languageCode);
     const reply = await sendMessage(text);
-    if (reply && liveVoiceLoop && !isMuted) {
+    if (reply && isCallActive && !isMuted) {
       await speakText(reply.content);
     }
   };
 
   const handleRepeatLast = () => {
     const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
-    speakText(lastAssistant ? lastAssistant.content : BUDDY_GREETING);
+    speakText(lastAssistant ? lastAssistant.content : welcomeGreeting);
   };
 
-  const handleEndConversation = () => {
-    setLiveVoiceLoop(false);
-    stopListening();
-    stopSpeaking();
-    setVoiceError('');
+  const handleMinimizePanel = () => {
+    if (isCallActive) {
+      endLiveVoiceCall();
+    }
     setIsPanelOpen(false);
   };
 
-  const suggestedPrompts = selectedUniversity
-    ? [
-        `Admission process & eligibility at ${selectedUniversity.shortName}`,
-        `Tuition fees & scholarships at ${selectedUniversity.shortName}`,
-        `Where is the library?`,
-        `Compare ${selectedUniversity.shortName} and VIT Vellore`,
-        `Placement statistics & hostels`,
-      ]
-    : [
-        'Compare REVA University and Christ University',
-        'Admissions at IIT Bombay',
-        'Scholarships at VIT Vellore',
-      ];
+  const lastAssistantMessage = [...messages].reverse().find((m) => m.role === 'assistant');
+  const suggestedPrompts =
+    followUpLanguage === languageCode &&
+    lastAssistantMessage?.followUpSuggestions &&
+    lastAssistantMessage.followUpSuggestions.length > 0 &&
+    lastAssistantMessage.universitySlug === (selectedUniversitySlug || null)
+      ? lastAssistantMessage.followUpSuggestions
+      : uiStrings.defaultPrompts(selectedUniversity);
 
-  const statusLabel =
-    buddyState === 'listening'
-      ? sarvamReady
-        ? 'Listening (Sarvam STT)... Tap mic to send'
-        : 'Listening...'
-      : buddyState === 'thinking'
-      ? isProcessingVoice
-        ? 'Transcribing voice...'
-        : 'Buddy is thinking...'
-      : buddyState === 'speaking'
-      ? sarvamReady
-        ? 'Speaking (Sarvam Bulbul)... Tap mic to interrupt'
-        : 'Buddy is speaking...'
-      : selectedUniversity
-      ? `Counsellor for ${selectedUniversity.shortName}`
-      : 'University Counsellor';
+  const statusLabel = isCallConnecting
+    ? uiStrings.connectingMic
+    : buddyState === 'listening'
+    ? uiStrings.listeningLabel
+    : buddyState === 'thinking'
+    ? isProcessingVoice
+      ? 'Transcribing...'
+      : uiStrings.thinkingLabel
+    : buddyState === 'speaking'
+    ? uiStrings.speakingLabel
+    : selectedUniversity
+    ? `${selectedUniversity.shortName}`
+    : 'University Counsellor';
 
   return (
     <>
@@ -600,10 +908,10 @@ export function AssistantPanel() {
                 </span>
                 <span className="w-2 h-2 rounded-full bg-[#C69F59] animate-pulse" />
               </div>
-              <p className="text-[11px] text-[#E6D9C7] max-w-[155px] truncate">
+              <p className="text-[11px] text-[#E6D9C7] max-w-[165px] truncate">
                 {selectedUniversity
                   ? `Voice & Chat • ${selectedUniversity.shortName}`
-                  : 'Sarvam AI Voice Companion'}
+                  : 'Multilingual Voice Counsellor'}
               </p>
             </div>
           </motion.button>
@@ -620,7 +928,7 @@ export function AssistantPanel() {
             exit={{ opacity: 0, y: 24, scale: 0.96 }}
             transition={{ duration: 0.22, ease: 'easeOut' }}
             aria-label="Buddy AI Voice & Chat Assistant"
-            className="fixed z-[650] inset-x-3 bottom-3 top-16 sm:inset-x-auto sm:top-auto sm:bottom-5 sm:right-5 sm:w-[430px] sm:h-[min(690px,calc(100vh-5rem))] bg-[#FFFDF9] border border-[#D8C7B0] rounded-3xl shadow-warm-lg flex flex-col overflow-hidden"
+            className="fixed z-[650] inset-x-2 bottom-2 top-14 sm:inset-x-auto sm:top-auto sm:bottom-5 sm:right-5 sm:w-[440px] sm:h-[min(710px,calc(100vh-5rem))] bg-[#FFFDF9] border border-[#D8C7B0] rounded-3xl shadow-warm-lg flex flex-col overflow-hidden"
           >
             {/* Header */}
             <div className="p-4 border-b border-[#EFE4D4] bg-gradient-to-r from-[#FAF6F0] via-[#FFFDF9] to-[#F5EDE0]">
@@ -641,7 +949,7 @@ export function AssistantPanel() {
                             : 'bg-[#F8EFE0] border-[#DFC79C] text-[#7A541C]'
                         }`}
                       >
-                        {sarvamReady ? 'Sarvam AI Live' : 'Sarvam Key Needed'}
+                        {sarvamReady ? 'Sarvam AI Live' : 'Browser Voice + KB'}
                       </button>
                     </div>
                     <p className="text-[11px] text-[#6E5846] mt-0.5 truncate font-medium">
@@ -687,7 +995,7 @@ export function AssistantPanel() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsPanelOpen(false)}
+                    onClick={handleMinimizePanel}
                     title="Minimize Buddy"
                     aria-label="Minimize Buddy"
                     className="p-2 rounded-lg text-[#6E5846] hover:bg-[#F4EDE2] hover:text-[#2C1B10] cursor-pointer"
@@ -697,7 +1005,6 @@ export function AssistantPanel() {
                 </div>
               </div>
 
-              {/* Honest Sarvam AI Credential / Status Info */}
               <AnimatePresence>
                 {showSetupInfo && (
                   <motion.div
@@ -715,22 +1022,22 @@ export function AssistantPanel() {
                       </p>
                     ) : (
                       <p>
-                        <strong>Sarvam API Key Not Configured:</strong> Set{' '}
-                        <code>SARVAM_API_KEY</code> in <code>server/.env</code> and restart the
-                        server for live Sarvam multilingual voice &amp; Bulbul TTS. Currently using
-                        real browser SpeechRecognition/Synthesis fallback where supported.
+                        <strong>Voice Mode:</strong> Using browser SpeechRecognition &amp; Synthesis
+                        plus our multilingual university knowledge engine. Add{' '}
+                        <code>SARVAM_API_KEY</code> in server environment variables for Sarvam
+                        Bulbul neural voice.
                       </p>
                     )}
                   </motion.div>
                 )}
               </AnimatePresence>
 
-              {/* University Selector + Language Selector + Live Voice Call Toggle */}
+              {/* University Selector + Strict Language Selector */}
               <div className="mt-3 grid grid-cols-12 gap-2">
                 <div className="col-span-7">
                   <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#6E5846] mb-1">
                     <Building2 size={11} className="text-[#9A7430]" />
-                    University
+                    {uiStrings.universityLabel}
                   </label>
                   <select
                     aria-label="Select university for Buddy"
@@ -750,12 +1057,12 @@ export function AssistantPanel() {
                 <div className="col-span-5">
                   <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#6E5846] mb-1">
                     <Globe size={11} className="text-[#9A7430]" />
-                    Language
+                    {uiStrings.languageLabel}
                   </label>
                   <select
                     aria-label="Select voice language"
                     value={languageCode}
-                    onChange={(e) => setLanguageCode(e.target.value)}
+                    onChange={(e) => handleLanguageChange(e.target.value)}
                     className="w-full px-2.5 py-1.5 rounded-xl bg-[#FFFDF9] border border-[#D8C7B0] text-xs font-semibold text-[#2C1B10] focus:outline-none focus:border-[#9A7430]"
                   >
                     {supportedLanguages.map((lang) => (
@@ -767,28 +1074,50 @@ export function AssistantPanel() {
                 </div>
               </div>
 
-              {/* Voice Call Controls Bar */}
+              {/* Start / End Live Voice Call Bar */}
               <div className="mt-2.5 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !liveVoiceLoop;
-                    setLiveVoiceLoop(next);
-                    if (next && !isListening && !isSpeaking) {
-                      startVoiceCapture();
-                    }
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold border flex items-center gap-1.5 transition-all cursor-pointer ${
-                    liveVoiceLoop
-                      ? 'bg-[#4A2E1B] border-[#4A2E1B] text-[#E6C78B]'
-                      : 'bg-[#FFFDF9] border-[#D8C7B0] text-[#4A2E1B] hover:bg-[#F4EDE2]'
-                  }`}
-                >
-                  <PhoneCall size={12} />
-                  {liveVoiceLoop ? 'Live Voice Call: ON' : 'Start Live Voice Call'}
-                </button>
+                {!isCallActive ? (
+                  <button
+                    type="button"
+                    disabled={isCallConnecting}
+                    onClick={startLiveVoiceCall}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#4A2E1B] hover:bg-[#3A2212] disabled:opacity-60 text-[#E6C78B] text-[11px] font-semibold border border-[#4A2E1B] flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
+                  >
+                    <PhoneCall size={12} />
+                    {isCallConnecting ? uiStrings.connectingMic : uiStrings.startCall}
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={toggleMicMute}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                        isMicMuted
+                          ? 'bg-[#FDF2F0] border-[#E5B8B0] text-[#8C2D19]'
+                          : 'bg-[#EEF5E6] border-[#B6CFA0] text-[#355218]'
+                      }`}
+                    >
+                      {isMicMuted ? <MicOff size={12} /> : <Mic size={12} />}
+                      {isMicMuted ? uiStrings.unmuteMic : uiStrings.muteMic}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={endLiveVoiceCall}
+                      className="px-3 py-1.5 rounded-xl bg-[#8C2D19] hover:bg-[#6E2212] text-[#FFFDF9] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <PhoneOff size={12} />
+                      {uiStrings.endCall}
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-1.5">
+                  {isCallActive && (
+                    <span className="px-2 py-1 rounded-lg bg-[#4A2E1B] text-[#E6C78B] font-mono text-[11px] font-bold">
+                      {formatDuration(callDurationSec)}
+                    </span>
+                  )}
                   {isSpeaking && (
                     <button
                       type="button"
@@ -796,24 +1125,80 @@ export function AssistantPanel() {
                       className="px-2.5 py-1.5 rounded-xl bg-[#9A7430] text-[#FFFDF9] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                     >
                       <Square size={10} fill="currentColor" />
-                      Interrupt
+                      Stop
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleEndConversation}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#FDF2F0] hover:bg-[#F7DFDA] border border-[#E5B8B0] text-[#8C2D19] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <PhoneOff size={12} />
-                    End
-                  </button>
                 </div>
               </div>
             </div>
 
+            {/* Live Voice Call Interactive Overlay Card */}
+            <AnimatePresence>
+              {isCallActive && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="bg-gradient-to-r from-[#3A2212] via-[#4A2E1B] to-[#3A2212] text-[#FAF6F0] px-4 py-3 border-b border-[#C69F59]/40"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="relative shrink-0">
+                        <BuddyAvatar state={buddyState} size="sm" />
+                        {isListening && !isMicMuted && (
+                          <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#3A2212] animate-ping" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-[#E6C78B]">
+                            Live Voice Call • {formatDuration(callDurationSec)}
+                          </span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#FAF6F0]/10 text-[#FAF6F0]">
+                            {supportedLanguages.find((l) => l.code === languageCode)?.nativeLabel}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#DFD2C0] truncate mt-0.5">
+                          {isMicMuted
+                            ? uiStrings.micMutedBanner
+                            : interimTranscript || statusLabel}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Live Waveform / Speaking Bars */}
+                    <div className="flex items-end gap-0.5 h-5 shrink-0">
+                      {[0.55, 0.9, 1, 0.75, 0.5].map((scale, idx) => {
+                        const activeHeight = isMicMuted
+                          ? 4
+                          : isListening
+                          ? Math.max(4, Math.round((micLevel || 28) * 0.2 * scale))
+                          : isSpeaking
+                          ? Math.round(16 * scale)
+                          : 5;
+                        return (
+                          <span
+                            key={idx}
+                            style={{ height: `${activeHeight}px` }}
+                            className={`w-1 rounded-full transition-all duration-100 ${
+                              isSpeaking
+                                ? 'bg-[#E6C78B] animate-pulse'
+                                : isListening && !isMicMuted
+                                ? 'bg-emerald-400'
+                                : 'bg-[#8C7561]'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* Messages Area */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#FAF6F0]/70">
-              {/* Welcoming Counsellor Greeting Card */}
+              {/* Language-Synced Counsellor Greeting Card */}
               <div className="rounded-2xl bg-[#FFFDF9] border border-[#E6D9C7] p-4 shadow-sm">
                 <div className="flex items-start gap-3">
                   <BuddyAvatar state={buddyState} size="sm" />
@@ -821,18 +1206,18 @@ export function AssistantPanel() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-[#4A2E1B] font-bold text-xs">
                         <Sparkles size={13} className="text-[#9A7430]" />
-                        Buddy • University Counsellor
+                        Buddy • {selectedUniversity?.shortName || 'UniBuddy'}
                       </span>
                       <button
                         type="button"
-                        onClick={() => speakText(BUDDY_GREETING)}
+                        onClick={() => speakText(welcomeGreeting)}
                         className="text-[11px] font-semibold text-[#9A7430] hover:underline flex items-center gap-1 cursor-pointer"
                       >
                         <Volume2 size={12} /> Hear
                       </button>
                     </div>
                     <p className="text-xs font-medium text-[#2C1B10] mt-1.5 leading-relaxed">
-                      &ldquo;{BUDDY_GREETING}&rdquo;
+                      &ldquo;{welcomeGreeting}&rdquo;
                     </p>
                   </div>
                 </div>
@@ -860,7 +1245,6 @@ export function AssistantPanel() {
                         <div>
                           <FormattedMessage text={msg.content} />
 
-                          {/* Clickable Relevant Website Page Links */}
                           {msg.suggestedLinks && msg.suggestedLinks.length > 0 && (
                             <div className="mt-2.5 flex flex-wrap gap-1.5">
                               {msg.suggestedLinks.map((lnk) => (
@@ -900,7 +1284,7 @@ export function AssistantPanel() {
                 <div className="flex justify-start items-center gap-2">
                   <div className="bg-[#FFFDF9] border border-[#E6D9C7] rounded-2xl rounded-bl-sm px-4 py-3 flex items-center gap-2 shadow-sm">
                     <span className="text-[11px] font-semibold text-[#6E5846]">
-                      {isProcessingVoice ? 'Transcribing audio' : 'Buddy is thinking'}
+                      {isProcessingVoice ? 'Transcribing audio' : uiStrings.thinkingLabel}
                     </span>
                     <div className="flex items-center gap-1">
                       <span className="w-1.5 h-1.5 rounded-full bg-[#9A7430] animate-bounce [animation-delay:-0.3s]" />
@@ -934,16 +1318,16 @@ export function AssistantPanel() {
               </div>
             )}
 
-            {/* Live Voice Listening / Speaking / Error Status Bar */}
+            {/* Error or Single-Turn Voice Status Bar */}
             <AnimatePresence>
-              {(isListening || isSpeaking || voiceError) && (
+              {((isListening && !isCallActive) || voiceError) && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                   className="px-4 py-2.5 border-t border-[#E6D9C7] bg-[#F4EDE2]"
                 >
-                  {isListening && (
+                  {isListening && !isCallActive && (
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="flex items-end gap-0.5 h-4 shrink-0">
@@ -958,39 +1342,15 @@ export function AssistantPanel() {
                           ))}
                         </div>
                         <p className="text-xs font-medium text-[#4A2E1B] truncate">
-                          {interimTranscript ||
-                            (sarvamReady
-                              ? 'Recording audio... Tap mic again to send to Sarvam STT'
-                              : 'Listening... Speak your question')}
+                          {interimTranscript || uiStrings.listeningLabel}
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={stopListening}
+                        onClick={() => stopListening(false)}
                         className="text-[11px] font-bold text-[#8C2D19] shrink-0 cursor-pointer"
                       >
-                        Done
-                      </button>
-                    </div>
-                  )}
-
-                  {isSpeaking && !isListening && (
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-medium text-[#4A2E1B]">
-                        <Volume2 size={15} className="text-[#9A7430] animate-pulse" />
-                        <span>
-                          {sarvamReady
-                            ? 'Buddy is speaking (Sarvam Bulbul)...'
-                            : 'Buddy is speaking...'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={stopSpeaking}
-                        className="px-2.5 py-1 rounded-lg bg-[#4A2E1B] text-[#FFFDF9] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                      >
-                        <Square size={10} fill="currentColor" />
-                        Interrupt
+                        Send
                       </button>
                     </div>
                   )}
@@ -1014,14 +1374,17 @@ export function AssistantPanel() {
               )}
             </AnimatePresence>
 
-            {/* Suggested Prompts + Input Composer */}
+            {/* Contextual Follow-Up Suggestions + Composer */}
             <div className="p-3.5 border-t border-[#EFE4D4] bg-[#FFFDF9] space-y-2.5">
               <div className="flex gap-1.5 overflow-x-auto pb-1">
                 {suggestedPrompts.map((q) => (
                   <button
                     key={q}
                     type="button"
-                    onClick={() => sendMessage(q)}
+                    onClick={() => {
+                      setFollowUpLanguage(languageCode);
+                      sendMessage(q);
+                    }}
                     disabled={isTyping}
                     className="shrink-0 px-2.5 py-1 rounded-full bg-[#FAF6F0] hover:bg-[#F4EDE2] border border-[#E2D5C3] text-[11px] font-medium text-[#4A2E1B] transition-colors flex items-center gap-1 cursor-pointer"
                   >
@@ -1035,17 +1398,7 @@ export function AssistantPanel() {
                 <button
                   type="button"
                   onClick={handleMicButton}
-                  title={
-                    isListening
-                      ? 'Stop & send voice'
-                      : isSpeaking
-                      ? 'Interrupt Buddy and speak'
-                      : sarvamReady
-                      ? 'Speak via Sarvam AI Voice'
-                      : speechRecognitionSupported
-                      ? 'Speak via Browser Voice'
-                      : 'Voice input'
-                  }
+                  title={isListening ? 'Stop & send voice' : uiStrings.listeningLabel}
                   className={`p-2.5 rounded-xl border transition-all cursor-pointer shrink-0 ${
                     isListening
                       ? 'bg-[#9A7430] border-[#9A7430] text-[#FFFDF9] shadow-sm animate-pulse'
@@ -1059,11 +1412,7 @@ export function AssistantPanel() {
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder={
-                    selectedUniversity
-                      ? `Ask Buddy about ${selectedUniversity.shortName}...`
-                      : 'Ask Buddy about any university...'
-                  }
+                  placeholder={uiStrings.inputPlaceholder(selectedUniversity)}
                   className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#E2D5C3] text-sm text-[#2C1B10] placeholder:text-[#9E8A78] focus:outline-none focus:border-[#9A7430]"
                 />
 

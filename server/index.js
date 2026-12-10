@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDatabase } from './db/database.js';
+import { getEnquiryStorageMode, initEnquiryStore } from './db/enquiryStore.js';
 import { getAiStatus } from './services/geminiService.js';
 import authRoutes from './routes/auth.js';
 import universitiesRoutes from './routes/universities.js';
@@ -13,12 +14,14 @@ import chatRoutes from './routes/chat.js';
 import feedbackRoutes from './routes/feedback.js';
 import mapsRoutes from './routes/maps.js';
 import voiceRoutes from './routes/voice.js';
+import enquiriesRoutes from './routes/enquiries.js';
 import { getSarvamStatus } from './services/sarvamService.js';
 import { db } from './db/database.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 initDatabase();
+await initEnquiryStore();
 
 export const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -46,6 +49,7 @@ app.get('/api/status', (_req, res) => {
     ...getAiStatus(),
     ...sarvam,
     database: 'sqlite',
+    enquiryDatabase: getEnquiryStorageMode(),
     universitiesCount: row?.cnt || 0,
   });
 });
@@ -57,6 +61,7 @@ app.use('/api/chat', chatRoutes);
 app.use('/api/feedback', feedbackRoutes);
 app.use('/api/maps', mapsRoutes);
 app.use('/api/voice', voiceRoutes);
+app.use('/api/enquiries', enquiriesRoutes);
 
 // Serve built React frontend in production when dist exists
 const clientDist = path.resolve(__dirname, '../client/dist');

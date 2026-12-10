@@ -78,6 +78,7 @@ export function sanitizeUser(row) {
     preferredUniversitySlug: row.preferred_university_slug || '',
     preferredState: row.preferred_state || '',
     bio: row.bio || '',
+    isAdmin: Boolean(row.is_admin),
     createdAt: row.created_at,
   };
 }
@@ -108,4 +109,14 @@ export function requireAuth(req, res, next) {
     }
     next();
   });
+}
+
+export function requireAdmin(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  if (!req.user.isAdmin) {
+    return res.status(403).json({ error: 'Administrator authorization required to access student enquiries.' });
+  }
+  next();
 }

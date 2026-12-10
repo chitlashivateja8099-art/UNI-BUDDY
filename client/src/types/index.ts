@@ -9,7 +9,17 @@ export interface User {
   preferredUniversitySlug: string;
   preferredState: string;
   bio: string;
+  isAdmin?: boolean;
   createdAt: string;
+}
+
+export interface GalleryPhoto {
+  id: string;
+  category: string;
+  title: string;
+  description: string;
+  url: string;
+  source: string;
 }
 
 export interface NotificationItem {
@@ -48,6 +58,7 @@ export interface University {
     phone?: string;
     address?: string;
   };
+  gallery?: GalleryPhoto[];
 }
 
 export interface FaqItem {
@@ -74,6 +85,7 @@ export interface ChatMessage {
   aiMode: 'live' | 'demo';
   createdAt: string;
   suggestedLinks?: SuggestedLink[];
+  followUpSuggestions?: string[];
 }
 
 export interface LanguageOption {
@@ -97,7 +109,30 @@ export interface SystemStatus {
   model: string;
   firebaseConfigured: boolean;
   database: string;
+  enquiryDatabase?: string;
   universitiesCount: number;
+}
+
+export type EnquiryStatus = 'New' | 'In Review' | 'Contacted' | 'Counselled' | 'Closed';
+
+export interface StudentEnquiry {
+  id: string;
+  enquiryCode: string;
+  userId?: string | null;
+  fullName: string;
+  email: string;
+  mobileNumber: string;
+  preferredUniversitySlug: string;
+  preferredUniversityName: string;
+  interestedCourse: string;
+  currentQualification: string;
+  preferredLanguage: string;
+  admissionYear: string;
+  enquiryQuestion: string;
+  status: EnquiryStatus;
+  adminNotes: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface UserQuestion {

@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { db } from '../db/database.js';
 import { attachUser, requireAuth } from '../middleware/auth.js';
+import { getGalleryForUniversity } from '../data/universityGallerySeed.js';
 
 const router = express.Router();
 
@@ -30,6 +31,7 @@ function formatUniversity(row) {
     placementInfo: row.placement_info,
     campusFacilities: row.campus_facilities,
     contactInfo: JSON.parse(row.contact_info_json || '{}'),
+    gallery: getGalleryForUniversity(row.slug),
   };
 }
 

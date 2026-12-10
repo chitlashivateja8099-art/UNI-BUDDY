@@ -1,11 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
 import { db } from '../db/database.js';
-import { haversineMeters } from './osmMapService.js';
 import {
   chatWithSarvam,
   getSarvamStatus,
   SUPPORTED_LANGUAGES,
 } from './sarvamService.js';
+import {
+  buildFollowUpSuggestions,
+  generateIntelligentLocalReply,
+} from './multilingualKnowledge.js';
 
 export function getAiStatus() {
   const sarvam = getSarvamStatus();
@@ -174,12 +177,16 @@ function buildSystemInstruction({
   languageCode = 'en-IN',
 }) {
   const lang = getLanguageInfo(languageCode);
-  const langInstruction = `Respond naturally in **${lang.label}** (${lang.code}), keeping university acronyms (B.Tech, JEE, KCET, NAAC, CGPA, etc.) clear and easy to understand for voice playback.`;
+  const langInstruction = `STRICT LANGUAGE LOCK — CRITICAL:
+- Selected Language: **${lang.label}** (${lang.nativeLabel}, code: ${lang.code}).
+- You MUST write 100% of your response ONLY in **${lang.label}** (${lang.nativeLabel}).
+- Do NOT mix English sentences or paragraphs when another language is selected. Only official university names, short technical/exam acronyms (B.Tech, MBA, JEE, KCET, NAAC, CGPA), numbers, and URLs may remain in original form.
+- Answer the student's EXACT question directly. Never repeat a generic welcome message if conversation history exists or if a specific question was asked.`;
 
   if (!university && comparedUniversities.length === 0) {
-    return `You are Buddy, Unibuddy's warm, conversational, and knowledgeable university counsellor.
+    return `You are Buddy, Unibuddy's intelligent, warm, and knowledgeable university counsellor.
 ${langInstruction}
-No specific university is currently selected. Greet the student warmly, help them pick a university (such as REVA University, Christ University, Manipal University, RV University, PES University, IIT Bombay, NIT Trichy, etc.), and answer general higher-education questions concisely without inventing university-specific facts, fees, placement figures, or application dates.`;
+No specific university is currently selected. Answer general higher-education questions helpfully, guide them on picking a university (such as REVA University, Christ University, Manipal University, RV University, PES University, IIT Bombay, NIT Trichy), and NEVER invent university-specific fees, placement figures, or application dates.`;
   }
 
   const faqText = faqs
@@ -243,201 +250,6 @@ ${faqText || 'No additional FAQs recorded.'}`
 }${comparisonBlock}`;
 }
 
-function getNativeGreetingPrefix(languageCode) {
-  switch (languageCode) {
-    case 'te-IN':
-      return 'నమస్కారం! నేను బడ్డీని (Buddy). ';
-    case 'hi-IN':
-      return 'नमस्ते! मैं बडी (Buddy) हूँ, आपका कैंपस काउंसलर। ';
-    case 'kn-IN':
-      return 'ನಮಸ್ಕಾರ! ನಾನು ಬಡ್ಡಿ (Buddy). ';
-    case 'ta-IN':
-      return 'வணக்கம்! நான் பட்டி (Buddy). ';
-    default:
-      return '';
-  }
-}
-
-function generateDemoResponse({
-  message,
-  university,
-  faqs,
-  allUniversities,
-  history,
-  campusBuildings = [],
-  languageCode = 'en-IN',
-}) {
-  const lower = message.toLowerCase().trim();
-  const langPrefix = getNativeGreetingPrefix(languageCode);
-  const langNote =
-    languageCode !== 'en-IN'
-      ? `\n\n*(Voice/Language Note: Full native ${getLanguageInfo(languageCode).label} Sarvam AI responses & Bulbul TTS activate automatically when \`SARVAM_API_KEY\` is configured in \`server/.env\`.)*`
-      : '';
-
-  // Greeting
-  if (/^(hi|hello|hey|good morning|good afternoon|good evening|namaste|namaskaram)\b/i.test(lower) && lower.length < 40) {
-    if (university) {
-      return `${langPrefix}Hello! Welcome to Unibuddy. I'm **Buddy**, your personal university assistant. Right now I'm focused on **${university.name}** (${university.location}). You can ask me anything about admissions, courses, fees, scholarships, hostels, placements, or campus directions!${langNote}`;
-    }
-    return `${langPrefix}Hello! Welcome to Unibuddy. I'm **Buddy**, your personal university assistant. You can ask me anything about colleges, admissions, courses, fees and placements. How can I help you today?${langNote}`;
-  }
-
-  // Detect university comparisons (e.g., "Compare REVA and VIT" or two universities mentioned)
-  const mentionedList = detectAllMentionedUniversities(message, allUniversities);
-  const isCompareIntent = /\b(compare|comparison|versus|vs\.?|difference between|better between)\b/i.test(lower);
-
-  if (isCompareIntent) {
-    const comparePool = [...mentionedList];
-    if (university && !comparePool.some((u) => u.slug === university.slug)) {
-      comparePool.unshift(university);
-    }
-    const pair = comparePool.slice(0, 3).map((u) => (u.courses ? u : formatUniversityRecord(u)));
-    if (pair.length >= 2) {
-      const summary = pair
-        .map(
-          (u) =>
-            `• **${u.name}** (${u.location}, ${u.state}): ${u.type}. Key programs: ${u.courses?.[0] || 'Engineering & Degree Programs'}. Sample Fees: ${u.fee_structure}`
-        )
-        .join('\n');
-      return `${langPrefix}Here is a side-by-side reference comparison:\n\n${summary}\n\nYou can also inspect full scholarships, hostels, and placements on our Compare page!${langNote}`;
-    }
-  }
-
-  // Strict single-university isolation check if user asks about a different single university
-  if (university && mentionedList.length === 1 && mentionedList[0].slug !== university.slug) {
-    const other = mentionedList[0];
-    return `${langPrefix}I noticed you asked about **${other.name}**, while your assistant is currently scoped to **${university.name}**. To keep university information strictly accurate and never mix details across campuses, please switch the university selector at the top of this panel to **${other.name}** and ask again!${langNote}`;
-  }
-
-  if (!university) {
-    if (mentionedList.length >= 1) {
-      const target = mentionedList[0];
-      return `${langPrefix}To answer questions specifically for **${target.name}**, please select **${target.name}** in the university selector above. That guarantees all fees, courses, and admission details stay strictly scoped to ${target.name}.${langNote}`;
-    }
-    return `${langPrefix}Please choose a university from the selector above (for example **REVA University**, **Christ University**, **Manipal University**, **IIT Bombay**, or **NIT Trichy**). Once selected, I can guide you on admissions, courses, fees, scholarships, hostels, placements, and campus navigation!${langNote}`;
-  }
-
-  // Campus navigation / building location queries
-  if (isMapOrNavigationQuery(lower)) {
-    const matchedBuilding = matchCampusBuildingForQuery(message, campusBuildings);
-    if (matchedBuilding) {
-      const gate = campusBuildings.find((b) => b.category === 'Entrance / Exit');
-      const distText = gate
-        ? (() => {
-            const dist = Math.round(
-              haversineMeters(gate.lat, gate.lng, matchedBuilding.lat, matchedBuilding.lng)
-            );
-            const mins = Math.max(1, Math.round(dist / 78));
-            return `From **${gate.name}**, it's roughly **${dist} meters** (about a ${mins}-minute walk).`;
-          })()
-        : '';
-
-      return `${langPrefix}Sure! At **${university.name}**, here is where you'll find **${matchedBuilding.name}** (${matchedBuilding.category})${
-        matchedBuilding.floorInfo ? ` — ${matchedBuilding.floorInfo}` : ''
-      }:\n• ${matchedBuilding.description}\n${
-        distText ? `• **Walking Guide:** ${distText}\n` : ''
-      }• I've also linked it to the interactive Campus Map so you can view the pin and walking route.${langNote}`;
-    }
-  }
-
-  // Match against university FAQs
-  const tokens = lower
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter(
-      (w) =>
-        w.length > 2 &&
-        !['what', 'are', 'the', 'for', 'how', 'does', 'can', 'you', 'tell', 'about', 'with', 'and', 'this', 'that'].includes(w)
-    );
-
-  let bestFaq = null;
-  let bestScore = 0;
-  for (const faq of faqs) {
-    const haystack = `${faq.category} ${faq.question} ${faq.answer}`.toLowerCase();
-    let score = 0;
-    for (const t of tokens) {
-      if (haystack.includes(t)) score += 1;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestFaq = faq;
-    }
-  }
-
-  const sections = [];
-
-  if (/(deadline|last date|due date|when does|closing date|important date|schedule|calendar)/i.test(lower)) {
-    sections.push(
-      `**Application Deadlines (${university.name}):**\nExact current-year application deadlines and counselling dates are not stored in our static reference database, and I won't guess a date. Please check the official admissions portal at [${university.website}](${university.website}) for verified current-cycle dates.`
-    );
-  }
-
-  if (/(admission|apply|entrance|exam|counselling|counseling|process|seat|cutoff|kcet|jee|bitsat|viteee|srmjeee|tnea|met|aeee|ruasat|dsat|jet)/i.test(lower)) {
-    sections.push(`**Admissions & Entrance Exams at ${university.name}:**\n${university.admission_process}`);
-    if (/eligib|criteria|percent|12th|10\+2|marks|qualif/i.test(lower)) {
-      sections.push(`**Eligibility Criteria:**\n${university.eligibility}`);
-    }
-  }
-
-  if (/(eligib|criteria|minimum marks|qualification|10\+2|12th)/i.test(lower) && sections.length === 0) {
-    sections.push(`**Eligibility Criteria for ${university.name}:**\n${university.eligibility}`);
-  }
-
-  if (/(course|program|degree|branch|b\.tech|btech|mba|bba|law|mbbs|stream|speciali|available)/i.test(lower)) {
-    sections.push(
-      `**Courses & Programs at ${university.name}:**\n${university.courses.map((c) => `• ${c}`).join('\n')}`
-    );
-  }
-
-  if (/(fee|tuition|cost|price|semester|rupee|lakh|expenses|afford)/i.test(lower)) {
-    sections.push(
-      `**Fee Structure (${university.name} – Sample Reference Data):**\n${university.fee_structure}\n\n*Please verify current academic-year fee circulars on [${university.website}](${university.website}).*`
-    );
-  }
-
-  if (/(scholar|waiver|financial aid|concession|fellowship|freeship|merit|mcm)/i.test(lower)) {
-    sections.push(`**Scholarships & Financial Aid at ${university.name}:**\n${university.scholarships}`);
-  }
-
-  if (/(hostel|mess|dorm|room|accommodation|stay|living|food|pg)/i.test(lower)) {
-    sections.push(`**Hostel & Residential Facilities at ${university.name}:**\n${university.hostel_facilities}`);
-  }
-
-  if (/(place|package|salary|lpa|recruit|company|companies|job|internship|career|ctc)/i.test(lower)) {
-    sections.push(
-      `**Placements & Career Support (${university.name} – Sample Reference):**\n${university.placement_info}`
-    );
-  }
-
-  if (/(campus|facilit|library|sport|lab|hospital|transport|bus|metro|wifi|gym)/i.test(lower)) {
-    sections.push(`**Campus Facilities at ${university.name}:**\n${university.campus_facilities}`);
-  }
-
-  if (/(contact|email|phone|address|location|where|reach|website)/i.test(lower)) {
-    sections.push(
-      `**Contact & Location (${university.name}):**\n• Address: ${university.contactInfo.address}\n• Email: ${university.contactInfo.email}\n• Phone: ${university.contactInfo.phone}\n• Official Website: ${university.website}`
-    );
-  }
-
-  if (sections.length > 0) {
-    if (bestFaq && bestScore >= 2) {
-      sections.push(`**Related FAQ (${bestFaq.category}):**\n*${bestFaq.question}*\n${bestFaq.answer}`);
-    }
-    return `${langPrefix}${sections.join('\n\n')}${langNote}`;
-  }
-
-  if (bestFaq && bestScore >= 2) {
-    return `${langPrefix}**From ${university.name} FAQs (${bestFaq.category}):**\n*${bestFaq.question}*\n\n${bestFaq.answer}${langNote}`;
-  }
-
-  const lastAssistantMsg = [...(history || [])].reverse().find((m) => m.role === 'assistant');
-  if (/(more|detail|explain|elaborate|else|tell me more)/i.test(lower) && lastAssistantMsg) {
-    return `${langPrefix}Here is a quick counsellor overview of **${university.name}** (${university.location}):\n\n• **Programs:** ${university.courses.slice(0, 3).join('; ')}\n• **Admissions:** ${university.admission_process}\n• **Scholarships:** ${university.scholarships}\n\nYou can also explore the full profile, campus map, or official portal at ${university.website}.${langNote}`;
-  }
-
-  return `${langPrefix}I'm Buddy, your counsellor for **${university.name}** (${university.location}, ${university.state})! I don't have a match for that specific phrase in our verified reference notes, so let me know if you'd like details on:\n• **Admissions, Entrance Exams & Eligibility**\n• **Courses Offered**\n• **Tuition Fees & Scholarships**\n• **Hostels, Campus Facilities & Interactive Map Directions**\n• **Placements** or **Official Contact Info**${langNote}`;
-}
-
 export async function generateChatReply({
   message,
   universitySlug,
@@ -477,18 +289,19 @@ export async function generateChatReply({
     : [];
 
   let mapAction = null;
+  let matchedBuilding = null;
   if (university && isMapOrNavigationQuery(lowerMsg)) {
-    const matched = matchCampusBuildingForQuery(message, campusBuildings);
-    if (matched) {
+    matchedBuilding = matchCampusBuildingForQuery(message, campusBuildings);
+    if (matchedBuilding) {
       const wantsRoute = /(route|reach|directions?|get to|go to|walk|navigate)/i.test(lowerMsg);
       mapAction = {
         type: wantsRoute ? 'route' : 'highlight',
         universitySlug: university.slug,
-        buildingId: matched.id,
-        buildingName: matched.name,
-        category: matched.category,
-        lat: matched.lat,
-        lng: matched.lng,
+        buildingId: matchedBuilding.id,
+        buildingName: matchedBuilding.name,
+        category: matchedBuilding.category,
+        lat: matchedBuilding.lat,
+        lng: matchedBuilding.lng,
       };
     }
   }
@@ -497,6 +310,12 @@ export async function generateChatReply({
     university,
     comparedUniversities,
     hasMapAction: Boolean(mapAction),
+  });
+  const followUpSuggestions = buildFollowUpSuggestions({
+    languageCode,
+    university,
+    message,
+    history,
   });
 
   const status = getAiStatus();
@@ -530,6 +349,7 @@ export async function generateChatReply({
           universityName: university?.name || null,
           mapAction,
           suggestedLinks,
+          followUpSuggestions,
         };
       }
     } catch (err) {
@@ -567,6 +387,7 @@ export async function generateChatReply({
           universityName: university?.name || null,
           mapAction,
           suggestedLinks,
+          followUpSuggestions,
         };
       }
     } catch (err) {
@@ -574,14 +395,17 @@ export async function generateChatReply({
     }
   }
 
-  // 3. Verified SQLite Demo Knowledge Engine
-  const demoReply = generateDemoResponse({
+  // 3. Verified SQLite Multilingual Knowledge Engine
+  const demoReply = generateIntelligentLocalReply({
     message,
     university,
     faqs,
     allUniversities,
     history,
     campusBuildings,
+    mentionedList,
+    comparedUniversities,
+    matchedBuilding,
     languageCode,
   });
 
@@ -589,10 +413,11 @@ export async function generateChatReply({
     reply: demoReply,
     aiMode: 'demo',
     provider: 'demo',
-    model: 'unibuddy-knowledge-engine-v1',
+    model: 'unibuddy-knowledge-engine-v2',
     universitySlug: university?.slug || null,
     universityName: university?.name || null,
     mapAction,
     suggestedLinks,
+    followUpSuggestions,
   };
 }

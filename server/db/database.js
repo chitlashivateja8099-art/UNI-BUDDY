@@ -46,6 +46,7 @@ export function initDatabase() {
       preferred_university_slug TEXT,
       preferred_state TEXT,
       bio TEXT DEFAULT '',
+      is_admin INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -184,7 +185,37 @@ export function initDatabase() {
       fetched_at INTEGER NOT NULL,
       FOREIGN KEY (university_slug) REFERENCES universities(slug) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS student_enquiries (
+      id TEXT PRIMARY KEY,
+      enquiry_code TEXT UNIQUE NOT NULL,
+      user_id TEXT,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      mobile_number TEXT NOT NULL,
+      preferred_university_slug TEXT NOT NULL,
+      preferred_university_name TEXT NOT NULL,
+      interested_course TEXT NOT NULL,
+      current_qualification TEXT NOT NULL,
+      preferred_language TEXT NOT NULL,
+      admission_year TEXT NOT NULL,
+      enquiry_question TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'New' CHECK(status IN ('New', 'In Review', 'Contacted', 'Counselled', 'Closed')),
+      admin_notes TEXT DEFAULT '',
+      submission_fingerprint TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_student_enquiries_uni ON student_enquiries(preferred_university_slug);
+    CREATE INDEX IF NOT EXISTS idx_student_enquiries_fp ON student_enquiries(submission_fingerprint);
   `);
+
+  // Safe migration for pre-existing SQLite databases lacking is_admin column
+  const userCols = db.prepare('PRAGMA table_info(users)').all();
+  if (!userCols.some((c) => c.name === 'is_admin')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;');
+  }
 
   seedUniversitiesAndFaqs();
   seedCampusMaps();
@@ -396,6 +427,33 @@ function seedDemoContent() {
       5,
       'The voice assistant switching smoothly to IIT Bombay when I asked about MCM scholarships feels genuinely smart.'
     );
+  }
+
+  // Ensure authorized administrator account exists (env-configurable)
+  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@unibuddy.edu').trim().toLowerCase();
+  const adminPassword = (process.env.ADMIN_PASSWORD || 'Admin@UniBuddy2026').trim();
+  const existingAdmin = db.prepare('SELECT id, is_admin FROM users WHERE email = ?').get(adminEmail);
+  if (!existingAdmin) {
+    db.prepare(`
+      INSERT INTO users (id, name, email, password_hash, role, auth_provider, preferred_university_slug, is_admin, bio)
+      VALUES (?, ?, ?, ?, 'Applicant', 'local', 'reva-university', 1, ?)
+    `).run(
+      'usr_admin_unibuddy',
+      'UniBuddy Admissions Admin',
+      adminEmail,
+      hashPassword(adminPassword),
+      'Authorized UniBuddy Counselling & Admissions Administrator'
+    );
+  } else if (!existingAdmin.is_admin) {
+    db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(existingAdmin.id);
+  }
+
+  const extraAdmins = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  for (const email of extraAdmins) {
+    db.prepare('UPDATE users SET is_admin = 1 WHERE email = ?').run(email);
   }
 }
 

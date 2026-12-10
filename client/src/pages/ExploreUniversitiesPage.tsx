@@ -15,6 +15,7 @@ import { apiRequest } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useAssistant } from '../context/AssistantContext';
 import { AddCollegeModal } from '../components/AddCollegeModal';
+import { CampusImage } from '../components/CampusImage';
 import type { University } from '../types';
 
 export function ExploreUniversitiesPage() {
@@ -189,9 +190,24 @@ export function ExploreUniversitiesPage() {
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: idx * 0.03 }}
-                className="rounded-3xl bg-[#FFFDF9] border border-[#E6D9C7] hover:border-[#C69F59] p-6 shadow-warm flex flex-col justify-between transition-all"
+                className="rounded-3xl bg-[#FFFDF9] border border-[#E6D9C7] hover:border-[#C69F59] overflow-hidden shadow-warm flex flex-col justify-between transition-all"
               >
                 <div>
+                  <Link to={`/universities/${uni.slug}`} onClick={() => setSelectedUniversitySlug(uni.slug)} className="block relative h-44 overflow-hidden">
+                    <CampusImage
+                      src={uni.gallery?.[0]?.url}
+                      alt={uni.gallery?.[0]?.title || `${uni.name} Campus`}
+                      universityName={uni.name}
+                      category={uni.gallery?.[0]?.category || uni.type}
+                      className="w-full h-full hover:scale-105 transition-transform duration-500"
+                    />
+                    {uni.gallery && uni.gallery.length > 0 && (
+                      <span className="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-[#2C1B10]/80 text-[#FAF6F0] text-[10px] font-semibold">
+                        {uni.gallery.length} campus photos
+                      </span>
+                    )}
+                  </Link>
+                  <div className="p-6 pb-0">
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#F4EDE2] text-[#6B4423] text-[10px] font-bold uppercase tracking-wider">
@@ -232,9 +248,10 @@ export function ExploreUniversitiesPage() {
                       </span>
                     ))}
                   </div>
+                  </div>
                 </div>
 
-                <div className="mt-5 pt-4 border-t border-[#EFE4D4] flex flex-wrap items-center justify-between gap-2">
+                <div className="mt-5 mx-6 mb-6 pt-4 border-t border-[#EFE4D4] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Link
                       to={`/universities/${uni.slug}`}

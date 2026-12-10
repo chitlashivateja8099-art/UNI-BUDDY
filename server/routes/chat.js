@@ -105,6 +105,7 @@ router.post('/', requireAuth, async (req, res) => {
       assistantMessage: assistantMsg,
       mapAction: aiResult.mapAction || null,
       suggestedLinks: aiResult.suggestedLinks || [],
+      followUpSuggestions: aiResult.followUpSuggestions || [],
       aiStatus: getAiStatus(),
       provider: aiResult.provider,
       model: aiResult.model,

@@ -19,6 +19,7 @@ import {
 import { apiRequest } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useAssistant } from '../context/AssistantContext';
+import { CampusImage } from '../components/CampusImage';
 import type { University } from '../types';
 
 export function DashboardPage() {
@@ -311,6 +312,64 @@ export function DashboardPage() {
           ))}
         </div>
       </section>
+
+      {/* Selected University Campus Gallery Preview */}
+      {selectedUniversity && (
+        <section className="rounded-3xl bg-[#FFFDF9] border border-[#E6D9C7] p-6 shadow-warm">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h2 className="font-editorial text-2xl font-bold text-[#2C1B10]">
+                {selectedUniversity.name} — Campus Showcase
+              </h2>
+              <p className="text-xs text-[#6E5846]">
+                Authentic campus visuals for {selectedUniversity.shortName} ({selectedUniversity.location})
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to={`/enquiries?university=${selectedUniversity.slug}`}
+                className="px-3.5 py-2 rounded-xl bg-[#FAF6F0] hover:bg-[#F4EDE2] border border-[#C69F59] text-xs font-semibold text-[#4A2E1B]"
+              >
+                Book Counselling / Enquire
+              </Link>
+              <Link
+                to={`/universities/${selectedUniversity.slug}`}
+                className="px-3.5 py-2 rounded-xl bg-[#4A2E1B] hover:bg-[#3A2212] text-[#FFFDF9] text-xs font-semibold flex items-center gap-1"
+              >
+                Full Gallery &amp; Profile <ArrowRight size={13} />
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {(selectedUniversity.gallery || []).slice(0, 4).map((photo) => (
+              <Link
+                key={photo.id}
+                to={`/universities/${selectedUniversity.slug}`}
+                className="group rounded-2xl overflow-hidden border border-[#EAE0D0] bg-[#FAF6F0] hover:border-[#C69F59] transition-all"
+              >
+                <div className="h-28 sm:h-32 overflow-hidden">
+                  <CampusImage
+                    src={photo.url}
+                    alt={photo.title}
+                    universityName={selectedUniversity.name}
+                    category={photo.category}
+                    className="w-full h-full group-hover:scale-105 transition-transform duration-300"
+                  />
+                </div>
+                <div className="p-2.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-[#9A7430]">
+                    {photo.category}
+                  </span>
+                  <p className="text-xs font-semibold text-[#2C1B10] truncate mt-0.5">
+                    {photo.title}
+                  </p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Recently Viewed & Favourite Universities */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">

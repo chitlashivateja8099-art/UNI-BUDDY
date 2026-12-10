@@ -22,6 +22,7 @@ import {
 import { apiRequest } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useAssistant } from '../context/AssistantContext';
+import { UniversityGallery } from '../components/UniversityGallery';
 import type { FaqItem, University } from '../types';
 
 export function UniversityProfilePage() {
@@ -161,6 +162,13 @@ export function UniversityProfilePage() {
               Chat About {university.shortName}
             </button>
 
+            <Link
+              to={`/enquiries?university=${university.slug}`}
+              className="px-3.5 py-2.5 rounded-xl bg-[#FFFDF9] hover:bg-[#FAF6F0] border border-[#C69F59] text-xs font-semibold text-[#4A2E1B] flex items-center gap-1.5"
+            >
+              Enquire / Counselling
+            </Link>
+
             <a
               href={university.website}
               target="_blank"
@@ -178,6 +186,12 @@ export function UniversityProfilePage() {
           <span>{university.dataDisclaimer}</span>
         </div>
       </section>
+
+      {/* University Campus Photo Gallery */}
+      <UniversityGallery
+        universityName={university.name}
+        photos={university.gallery || []}
+      />
 
       {/* Courses Offered */}
       <section className="rounded-3xl bg-[#FFFDF9] border border-[#E6D9C7] p-6 shadow-warm">

@@ -336,3 +336,144 @@ test('Sarvam voice status, missing-key guards, multilingual Buddy greetings, dea
   assert.match(cmpChat.assistantMessage.content, /VIT Vellore/i);
   assert.ok(cmpChat.suggestedLinks.some((l) => l.to.startsWith('/compare')));
 });
+
+test('Buddy AI gives distinct intent-specific answers and strict 6-language responses', async () => {
+  const ask = (message, languageCode = 'en-IN', universitySlug = 'reva-university') =>
+    fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ message, languageCode, universitySlug }),
+    }).then((r) => r.json());
+
+  const feesRes = await ask('What is the B.Tech tuition fee structure?', 'en-IN');
+  const hostelRes = await ask('Tell me about hostel facilities and mess', 'en-IN');
+  const followUpRes = await ask('Tell me more about that', 'en-IN');
+  const unknownRes = await ask('Does REVA University offer underwater scuba diving certification?', 'en-IN');
+
+  assert.notEqual(feesRes.assistantMessage.content, hostelRes.assistantMessage.content);
+  assert.match(feesRes.assistantMessage.content, /Fee Structure/i);
+  assert.match(hostelRes.assistantMessage.content, /Hostel/i);
+  assert.match(followUpRes.assistantMessage.content, /Hostel/i);
+  assert.match(unknownRes.assistantMessage.content, /not available/i);
+
+  const langChecks = [
+    { code: 'te-IN', scriptRe: /[\u0C00-\u0C7F]/ },
+    { code: 'hi-IN', scriptRe: /[\u0900-\u097F]/ },
+    { code: 'kn-IN', scriptRe: /[\u0C80-\u0CFF]/ },
+    { code: 'ta-IN', scriptRe: /[\u0B80-\u0BFF]/ },
+    { code: 'ml-IN', scriptRe: /[\u0D00-\u0D7F]/ },
+  ];
+
+  for (const { code, scriptRe } of langChecks) {
+    const res = await ask('Tell me about fees and scholarships', code);
+    assert.match(res.assistantMessage.content, scriptRe, `Expected ${code} native script`);
+    assert.ok(!/Voice\/Language Note/i.test(res.assistantMessage.content), `No English note in ${code}`);
+    assert.ok(Array.isArray(res.followUpSuggestions) && res.followUpSuggestions.length > 0);
+    assert.match(res.followUpSuggestions[0], scriptRe, `Follow-up in ${code}`);
+  }
+});
+
+test('University profiles include university-specific campus photographs without cross-campus reuse', async () => {
+  const reva = await fetch(`${baseUrl}/api/universities/reva-university`).then((r) => r.json());
+  const iitb = await fetch(`${baseUrl}/api/universities/iit-bombay`).then((r) => r.json());
+
+  assert.ok(Array.isArray(reva.university.gallery) && reva.university.gallery.length >= 8);
+  assert.ok(reva.university.gallery.some((p) => p.category === 'Library'));
+  assert.ok(reva.university.gallery.some((p) => p.category === 'Hostels'));
+  assert.ok(reva.university.gallery.some((p) => p.category === 'Sports Facilities'));
+  assert.ok(reva.university.gallery.some((p) => p.category === 'Cafeteria'));
+
+  assert.ok(Array.isArray(iitb.university.gallery) && iitb.university.gallery.length >= 4);
+  const revaUrls = new Set(reva.university.gallery.map((p) => p.url));
+  for (const photo of iitb.university.gallery) {
+    assert.ok(!revaUrls.has(photo.url), 'IIT Bombay must not share REVA campus photos');
+  }
+});
+
+test('Student enquiry submission, duplicate guard, DB persistence, and authorized admin dashboard work', async () => {
+  const uniqueQuestion = `Need B.Tech CSE admission & hostel fee details (${Date.now()})`;
+  const payload = {
+    fullName: 'Test Scholar',
+    email: 'scholar.enquiry@unibuddy.edu',
+    mobileNumber: '+91 9876543210',
+    preferredUniversitySlug: 'reva-university',
+    interestedCourse: 'B.Tech (CSE, AI & ML, ECE, Mechanical, Civil)',
+    currentQualification: '12th / PUC / Intermediate',
+    preferredLanguage: 'Telugu',
+    admissionYear: '2026',
+    enquiryQuestion: uniqueQuestion,
+  };
+
+  const createRes = await fetch(`${baseUrl}/api/enquiries`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.match(created.enquiry.enquiryCode, /^UNI-\d{4}-[A-F0-9]{6}$/);
+
+  // Duplicate submission must be rejected with 409
+  const dupRes = await fetch(`${baseUrl}/api/enquiries`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(dupRes.status, 409);
+
+  // Student sees own enquiry
+  const mineRes = await fetch(`${baseUrl}/api/enquiries/mine`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+  }).then((r) => r.json());
+  assert.ok(mineRes.enquiries.some((e) => e.id === created.enquiry.id));
+
+  // Non-admin cannot access admin enquiries list or export
+  const forbiddenList = await fetch(`${baseUrl}/api/enquiries`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  assert.equal(forbiddenList.status, 403);
+
+  // Sign in as authorized admin
+  const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: process.env.ADMIN_EMAIL || 'admin@unibuddy.edu',
+      password: process.env.ADMIN_PASSWORD || 'Admin@UniBuddy2026',
+    }),
+  }).then((r) => r.json());
+  assert.equal(adminLogin.user.isAdmin, true);
+
+  const adminList = await fetch(`${baseUrl}/api/enquiries?university=reva-university`, {
+    headers: { Authorization: `Bearer ${adminLogin.token}` },
+  }).then((r) => r.json());
+  assert.ok(adminList.enquiries.some((e) => e.id === created.enquiry.id));
+
+  const patchRes = await fetch(`${baseUrl}/api/enquiries/${created.enquiry.id}/status`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminLogin.token}`,
+    },
+    body: JSON.stringify({ status: 'Contacted', adminNotes: 'Called student in Telugu.' }),
+  });
+  assert.equal(patchRes.status, 200);
+  const patched = await patchRes.json();
+  assert.equal(patched.enquiry.status, 'Contacted');
+
+  const csvRes = await fetch(`${baseUrl}/api/enquiries/export`, {
+    headers: { Authorization: `Bearer ${adminLogin.token}` },
+  });
+  assert.equal(csvRes.status, 200);
+  const csvText = await csvRes.text();
+  assert.ok(csvText.includes(created.enquiry.enquiryCode));
+});

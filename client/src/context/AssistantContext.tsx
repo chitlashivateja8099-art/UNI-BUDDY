@@ -11,16 +11,12 @@ import type {
 } from '../types';
 
 export const DEFAULT_LANGUAGES: LanguageOption[] = [
-  { code: 'en-IN', label: 'English (India)', nativeLabel: 'English', short: 'EN' },
+  { code: 'en-IN', label: 'English', nativeLabel: 'English', short: 'EN' },
   { code: 'te-IN', label: 'Telugu', nativeLabel: 'తెలుగు', short: 'TE' },
   { code: 'hi-IN', label: 'Hindi', nativeLabel: 'हिन्दी', short: 'HI' },
   { code: 'kn-IN', label: 'Kannada', nativeLabel: 'ಕನ್ನಡ', short: 'KN' },
   { code: 'ta-IN', label: 'Tamil', nativeLabel: 'தமிழ்', short: 'TA' },
   { code: 'ml-IN', label: 'Malayalam', nativeLabel: 'മലയാളം', short: 'ML' },
-  { code: 'mr-IN', label: 'Marathi', nativeLabel: 'मराठी', short: 'MR' },
-  { code: 'bn-IN', label: 'Bengali', nativeLabel: 'বাংলা', short: 'BN' },
-  { code: 'gu-IN', label: 'Gujarati', nativeLabel: 'ગુજરાતી', short: 'GU' },
-  { code: 'pa-IN', label: 'Punjabi', nativeLabel: 'ਪੰਜਾਬੀ', short: 'PA' },
 ];
 
 interface AssistantContextValue {
@@ -168,6 +164,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
         assistantMessage: ChatMessage;
         mapAction?: MapAction | null;
         suggestedLinks?: SuggestedLink[];
+        followUpSuggestions?: string[];
         aiStatus: SystemStatus;
       }>('/api/chat', {
         method: 'POST',
@@ -181,6 +178,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
       const enrichedAssistant: ChatMessage = {
         ...res.assistantMessage,
         suggestedLinks: res.suggestedLinks || [],
+        followUpSuggestions: res.followUpSuggestions || [],
       };
 
       setMessages((prev) => [

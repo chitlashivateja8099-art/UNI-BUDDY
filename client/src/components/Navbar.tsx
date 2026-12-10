@@ -3,6 +3,7 @@ import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
   Bell,
   Bot,
+  ClipboardList,
   Compass,
   GitCompare,
   HelpCircle,
@@ -11,6 +12,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  ShieldCheck,
   User as UserIcon,
   X,
   CheckCheck,
@@ -25,6 +27,7 @@ const NAV_ITEMS = [
   { to: '/maps', label: 'Campus Maps', icon: MapPin },
   { to: '/faqs', label: 'FAQ Assistant', icon: HelpCircle },
   { to: '/compare', label: 'Compare', icon: GitCompare },
+  { to: '/enquiries', label: 'Enquire', icon: ClipboardList },
   { to: '/about', label: 'About Us', icon: Info },
 ];
 
@@ -74,7 +77,7 @@ export function Navbar() {
 
         {/* Desktop Nav */}
         <nav className="hidden lg:flex items-center gap-1">
-          {NAV_ITEMS.map((item) => (
+          {[...NAV_ITEMS, ...(user?.isAdmin ? [{ to: '/admin/enquiries', label: 'Admin', icon: ShieldCheck }] : [])].map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -216,7 +219,7 @@ export function Navbar() {
       {/* Mobile Nav Drawer */}
       {mobileMenuOpen && (
         <div className="lg:hidden border-t border-[#E6D9C7] bg-[#FFFDF9] px-4 py-3 space-y-1">
-          {NAV_ITEMS.map((item) => (
+          {[...NAV_ITEMS, ...(user?.isAdmin ? [{ to: '/admin/enquiries', label: 'Admin Enquiries', icon: ShieldCheck }] : [])].map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

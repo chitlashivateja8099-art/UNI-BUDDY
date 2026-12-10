@@ -12,6 +12,8 @@ import { ComparePage } from './pages/ComparePage';
 import { AboutPage } from './pages/AboutPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { CampusMapPage } from './pages/CampusMapPage';
+import { EnquiryPage } from './pages/EnquiryPage';
+import { AdminEnquiriesPage } from './pages/AdminEnquiriesPage';
 
 function AppShell() {
   const { user, loading } = useAuth();
@@ -45,6 +47,8 @@ function AppShell() {
               <Route path="/maps/:slug" element={<CampusMapPage />} />
               <Route path="/faqs" element={<FaqPage />} />
               <Route path="/compare" element={<ComparePage />} />
+              <Route path="/enquiries" element={<EnquiryPage />} />
+              <Route path="/admin/enquiries" element={<AdminEnquiriesPage />} />
               <Route path="/about" element={<AboutPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
